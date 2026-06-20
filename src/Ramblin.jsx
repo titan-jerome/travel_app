@@ -9,7 +9,6 @@ import {
   Compass,
   Upload,
   Images,
-  FileText,
   ClipboardPaste,
   Copy,
   Check,
@@ -45,11 +44,9 @@ import {
   Music,
   Heart,
   ThumbsUp,
-  Quote,
   Globe,
   Navigation,
   RotateCcw,
-  Pencil,
   Eye,
   Download,
   TrendingUp,
@@ -67,6 +64,7 @@ import {
   PawPrint,
   DollarSign,
 } from "lucide-react";
+import { Document, Packer, Paragraph, TextRun, HeadingLevel } from "docx";
 
 /* ==========================================================================
    Ramblin — turn group-chat screenshots into a research-backed itinerary.
@@ -540,9 +538,7 @@ const cx = (...parts) => parts.filter(Boolean).join(" ");
 
 const STEPS = [
   { key: "upload", label: "Upload", icon: Upload },
-  { key: "parsing", label: "Parse", icon: ScanText },
   { key: "research", label: "Research", icon: Search },
-  { key: "comparison", label: "Compare", icon: BadgeCheck },
   { key: "itinerary", label: "Itinerary", icon: CalendarDays },
 ];
 
@@ -658,6 +654,77 @@ function buildItineraryMarkdown(scenario) {
   L.push("---");
   L.push("_Generated with Ramblin 🧭 — group chats into great trips._");
   return L.join("\n");
+}
+
+async function buildItineraryDocx(scenario) {
+  const children = [
+    new Paragraph({ text: scenario.tripTitle, heading: HeadingLevel.TITLE }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `${scenario.city}, ${scenario.region} · ${scenario.dates} · ${scenario.partySize}`,
+          color: "595955",
+        }),
+      ],
+      spacing: { after: 200 },
+    }),
+    new Paragraph({
+      children: [new TextRun({ text: scenario.research.summary, italics: true })],
+      spacing: { after: 200 },
+    }),
+    new Paragraph({ text: "Why this trip fits the crew", heading: HeadingLevel.HEADING_2 }),
+    ...scenario.alignment.map(
+      (a) =>
+        new Paragraph({
+          text: `${a.person} — ${a.want}: ${a.offer}`,
+          bullet: { level: 0 },
+        })
+    ),
+    new Paragraph({
+      children: [
+        new TextRun({ text: `Group alignment score: ${scenario.alignmentScore}%`, bold: true }),
+      ],
+      spacing: { before: 150, after: 200 },
+    }),
+    new Paragraph({ text: "The Itinerary", heading: HeadingLevel.HEADING_2 }),
+  ];
+
+  scenario.itinerary.forEach((d) => {
+    children.push(
+      new Paragraph({
+        text: `Day ${d.day} — ${d.title}`,
+        heading: HeadingLevel.HEADING_3,
+        spacing: { before: 200 },
+      })
+    );
+    children.push(
+      new Paragraph({ children: [new TextRun({ text: d.vibe, italics: true })] })
+    );
+    d.items.forEach((it) => {
+      const cost = it.cost > 0 ? ` (~$${it.cost} pp)` : " (free)";
+      children.push(
+        new Paragraph({
+          text: `${it.time} ${it.title} — ${it.detail}${cost}`,
+          bullet: { level: 0 },
+        })
+      );
+    });
+  });
+
+  children.push(
+    new Paragraph({ text: "Budget snapshot", heading: HeadingLevel.HEADING_2, spacing: { before: 200 } }),
+    new Paragraph({
+      text: `Daily estimate: ${scenario.research.costs.perDay} (${scenario.research.costs.level})`,
+      bullet: { level: 0 },
+    }),
+    new Paragraph({
+      text: `Planned activities: ~$${totalActivities(scenario)} pp across ${scenario.itinerary.length} days`,
+      bullet: { level: 0 },
+    })
+  );
+
+  const doc = new Document({ sections: [{ children }] });
+  return Packer.toBlob(doc);
 }
 
 function formatBytes(bytes) {
@@ -1074,281 +1141,22 @@ function FileThumb({ file, onRemove }) {
 }
 
 /* --------------------------------------------------------------------------
-   STAGE 2 — Parsing (mock OCR -> editable Markdown)
+   STAGE 2 — Research & wishlist comparison
 -------------------------------------------------------------------------- */
 
-function ParsingStage({ scenario, markdown, setMarkdown, files, sourceLabel, onBack, onContinue }) {
-  const [scanning, setScanning] = useState(true);
-  const [log, setLog] = useState([]);
-  const [preview, setPreview] = useState(false);
-
-  useEffect(() => {
-    setScanning(true);
-    setLog([]);
-    const steps = [
-      "Initializing OCR engine…",
-      files.length ? `Scanning ${files.length} image${files.length > 1 ? "s" : ""}…` : "Reading pasted transcript…",
-      "Detecting message bubbles & timestamps…",
-      "Resolving usernames…",
-      "Formatting clean Markdown…",
-    ];
-    const timers = [];
-    steps.forEach((s, i) => {
-      timers.push(setTimeout(() => setLog((prev) => [...prev, s]), 350 + i * 360));
-    });
-    timers.push(setTimeout(() => setScanning(false), 350 + steps.length * 360 + 300));
-    return () => timers.forEach(clearTimeout);
-  }, [files.length]);
-
-  const participants = scenario.participants;
-  const messageCount = scenario.messages.length;
-
-  return (
-    <div className="animate-fade-up">
-      <SectionHeading
-        icon={ScanText}
-        eyebrow="Step 2 · Parse"
-        title="We turned the chat into clean Markdown"
-        subtitle="Here's the extracted transcript. Tweak anything that came out wrong — fix a name, drop a message — then continue."
-      />
-
-      {scanning ? (
-        <OcrLoader files={files} log={log} sourceLabel={sourceLabel} />
-      ) : (
-        <div className="grid gap-6 lg:grid-cols-[0.8fr_1.2fr]">
-          {/* Left: source + participants */}
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center gap-2 text-sm font-semibold text-stone-700">
-                <BadgeCheck className="h-4 w-4 text-emerald-600" />
-                Extraction complete
-              </div>
-              <dl className="mt-4 space-y-2.5 text-sm">
-                <Row label="Source" value={sourceLabel} />
-                <Row label="Channel" value={scenario.channel} />
-                <Row label="Messages" value={`${messageCount} parsed`} />
-                <Row label="Confidence" value="98.2% OCR" />
-              </dl>
-            </div>
-
-            <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-              <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-stone-400">
-                People in this chat
-              </p>
-              <ul className="space-y-3">
-                {participants.map((p) => (
-                  <li key={p.name} className="flex items-center gap-3">
-                    <Avatar person={p} size={34} />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-stone-700">{p.name}</p>
-                      <p className="truncate text-xs text-stone-400">{p.wants.join(" · ")}</p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-
-          {/* Right: editable markdown */}
-          <div className="rounded-2xl border border-stone-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-stone-600">
-                <FileText className="h-4 w-4 text-teal-700" />
-                transcript.md
-              </div>
-              <button
-                onClick={() => setPreview((p) => !p)}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-stone-500 transition hover:bg-stone-100 hover:text-stone-700"
-              >
-                {preview ? <Pencil className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                {preview ? "Edit" : "Preview"}
-              </button>
-            </div>
-            {preview ? (
-              <div className="max-h-[460px] overflow-auto p-5">
-                <MarkdownPreview markdown={markdown} participants={participants} />
-              </div>
-            ) : (
-              <textarea
-                value={markdown}
-                onChange={(e) => setMarkdown(e.target.value)}
-                spellCheck={false}
-                className="h-[460px] w-full resize-none rounded-b-2xl bg-white p-5 font-mono text-[13px] leading-relaxed text-stone-700 outline-none placeholder:text-stone-300"
-              />
-            )}
-          </div>
-        </div>
-      )}
-
-      <StageNav
-        onBack={onBack}
-        backLabel="Back to upload"
-        onContinue={onContinue}
-        continueLabel="Extract destinations"
-        continueIcon={MapPin}
-        disabled={scanning}
-      />
-    </div>
-  );
-}
-
-function Row({ label, value }) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <dt className="text-stone-400">{label}</dt>
-      <dd className="truncate text-right font-medium text-stone-700">{value}</dd>
-    </div>
-  );
-}
-
-function OcrLoader({ files, log, sourceLabel }) {
-  return (
-    <div className="grid gap-6 lg:grid-cols-[0.8fr_1.2fr]">
-      <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-        <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-stone-400">
-          {sourceLabel}
-        </p>
-        {files.length > 0 ? (
-          <div className="grid grid-cols-3 gap-3">
-            {files.slice(0, 6).map((file, i) => (
-              <ScanThumb key={i} file={file} delay={i * 0.25} />
-            ))}
-          </div>
-        ) : (
-          <div className="relative overflow-hidden rounded-xl bg-stone-50 p-4 ring-1 ring-stone-100">
-            <div className="space-y-2">
-              {[90, 75, 82, 60, 70].map((w, i) => (
-                <div
-                  key={i}
-                  className="h-2.5 rounded-full bg-stone-200 shimmer"
-                  style={{ width: `${w}%` }}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="rounded-2xl border border-stone-200 bg-white p-6 shadow-sm">
-        <div className="flex items-center gap-3">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-teal-50 text-teal-700">
-            <Loader2 className="h-5 w-5 animate-spin" />
-          </span>
-          <div>
-            <p className="text-sm font-semibold text-stone-700">Reading your chat…</p>
-            <p className="text-xs text-stone-400">Running OCR + structure detection</p>
-          </div>
-        </div>
-        <ul className="mt-5 space-y-2.5">
-          {log.map((line, i) => (
-            <li key={i} className="flex items-center gap-2.5 text-sm text-stone-600 animate-fade">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
-              {line}
-            </li>
-          ))}
-          {log.length < 5 && (
-            <li className="flex items-center gap-2.5 text-sm text-stone-400">
-              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-              working…
-            </li>
-          )}
-        </ul>
-      </div>
-    </div>
-  );
-}
-
-function ScanThumb({ file, delay }) {
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    const objectUrl = URL.createObjectURL(file);
-    setUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [file]);
-  return (
-    <div className="relative aspect-square overflow-hidden rounded-xl bg-stone-100 ring-1 ring-stone-200">
-      {url && <img src={url} alt="" className="h-full w-full object-cover opacity-90" />}
-      <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-1/3"
-        style={{
-          backgroundImage: "linear-gradient(180deg, rgba(13,148,136,0.55), transparent)",
-          animation: `scanmove 1.6s ${delay}s ease-in-out infinite`,
-        }}
-      />
-      <style>{`@keyframes scanmove{0%{transform:translateY(-40%)}50%{transform:translateY(260%)}100%{transform:translateY(-40%)}}`}</style>
-    </div>
-  );
-}
-
-function MarkdownPreview({ markdown, participants }) {
-  // Lightweight, purpose-built renderer for the transcript markdown.
-  const colorFor = (name) => participants.find((p) => p.name === name)?.color || "#0f766e";
-  const lines = markdown.split("\n");
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.startsWith("# ")) {
-      out.push(
-        <h3 key={i} className="font-display text-lg font-semibold text-stone-800">
-          {line.slice(2)}
-        </h3>
-      );
-    } else if (line.startsWith("---")) {
-      out.push(<hr key={i} className="my-3 border-stone-100" />);
-    } else if (line.startsWith("**") && line.includes("·")) {
-      // message header: **Name** · *time*
-      const nameMatch = line.match(/\*\*(.+?)\*\*/);
-      const timeMatch = line.match(/\*(.+?)\*\s*$/);
-      const name = nameMatch ? nameMatch[1] : "";
-      const time = timeMatch ? timeMatch[1].replace(/\*/g, "") : "";
-      const body = lines[i + 1] || "";
-      i += 1;
-      out.push(
-        <div key={i} className="mt-3 flex gap-2.5">
-          <span
-            className="mt-0.5 h-7 w-7 shrink-0 rounded-full text-center text-xs font-bold leading-7 text-white"
-            style={{ backgroundColor: colorFor(name) }}
-          >
-            {name.slice(0, 1)}
-          </span>
-          <div className="min-w-0">
-            <p className="text-xs">
-              <span className="font-semibold text-stone-700">{name}</span>{" "}
-              <span className="text-stone-400">· {time}</span>
-            </p>
-            <p className="text-sm text-stone-600">{body}</p>
-          </div>
-        </div>
-      );
-    } else if (line.startsWith("**")) {
-      out.push(
-        <p key={i} className="text-sm text-stone-500">
-          {line.replace(/\*\*/g, "").replace(/`/g, "")}
-        </p>
-      );
-    }
-  }
-  return <div className="space-y-1">{out}</div>;
-}
-
-/* --------------------------------------------------------------------------
-   STAGE 3 — Destination extraction + simulated live web search
--------------------------------------------------------------------------- */
-
-function ResearchStage({ scenario, markdown, onBack, onContinue }) {
+function ResearchStage({ scenario, markdown, onBack, onContinue, building }) {
   const [phase, setPhase] = useState("searching"); // searching | done
   const [typed, setTyped] = useState("");
-  const [revealed, setRevealed] = useState(0);
+  const [matrixOpen, setMatrixOpen] = useState(false);
 
   const detected = useMemo(() => detectPlaces(markdown), [markdown]);
   const research = scenario.research;
   const winner = scenario.candidates.reduce((a, b) => (b.votes > a.votes ? b : a));
 
-  // Typewriter for the search query.
+  // Typewriter for the search query, then flip to results after a beat.
   useEffect(() => {
     setTyped("");
     setPhase("searching");
-    setRevealed(0);
     const q = research.query;
     let i = 0;
     const id = setInterval(() => {
@@ -1356,26 +1164,21 @@ function ResearchStage({ scenario, markdown, onBack, onContinue }) {
       setTyped(q.slice(0, i));
       if (i >= q.length) clearInterval(id);
     }, 28);
-    return () => clearInterval(id);
-  }, [research.query]);
-
-  // Reveal sources one by one, then flip to results.
-  useEffect(() => {
-    const timers = [];
-    research.sources.forEach((_, i) => {
-      timers.push(setTimeout(() => setRevealed(i + 1), 900 + i * 520));
-    });
-    timers.push(
-      setTimeout(() => setPhase("done"), 900 + research.sources.length * 520 + 500)
+    const done = setTimeout(
+      () => setPhase("done"),
+      900 + Math.ceil(q.length / 2) * 28 + 500
     );
-    return () => timers.forEach(clearTimeout);
-  }, [research.sources]);
+    return () => {
+      clearInterval(id);
+      clearTimeout(done);
+    };
+  }, [research.query]);
 
   return (
     <div className="animate-fade-up">
       <SectionHeading
         icon={MapPin}
-        eyebrow="Step 3 · Research"
+        eyebrow="Step 2 · Research"
         title={`The crew picked ${winner.emoji} ${scenario.city}`}
         subtitle="We tallied the votes from your chat, then ran a live search to pull the details that actually matter for this group."
       />
@@ -1449,43 +1252,11 @@ function ResearchStage({ scenario, markdown, onBack, onContinue }) {
             </span>
           )}
         </div>
-
-        <ul className="mt-3 space-y-2">
-          {research.sources.map((s, i) => {
-            const isRevealed = i < revealed;
-            return (
-              <li
-                key={s.name}
-                className={cx(
-                  "flex items-start gap-2.5 rounded-lg px-2 py-1.5 text-sm transition-all duration-300",
-                  isRevealed ? "opacity-100" : "opacity-40"
-                )}
-              >
-                {isRevealed ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                ) : (
-                  <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-stone-300" />
-                )}
-                <span className="min-w-0">
-                  <span className="font-semibold text-stone-700">{s.name}</span>
-                  {isRevealed && <span className="text-stone-500"> — {s.snippet}</span>}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
       </div>
 
       {/* Results */}
       {phase === "done" ? (
         <div className="animate-fade-up space-y-6">
-          <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-            <div className="flex items-start gap-3">
-              <Quote className="h-5 w-5 shrink-0 text-teal-600" />
-              <p className="text-sm leading-relaxed text-stone-600">{research.summary}</p>
-            </div>
-          </div>
-
           {/* Attractions */}
           <div>
             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-stone-700">
@@ -1560,6 +1331,61 @@ function ResearchStage({ scenario, markdown, onBack, onContinue }) {
               ))}
             </div>
           </InfoCard>
+
+          {/* Group alignment score */}
+          <ScoreGauge score={scenario.alignmentScore} />
+
+          {/* Collapsible wishlist comparison, nested under the score */}
+          <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
+            <button
+              onClick={() => setMatrixOpen((o) => !o)}
+              className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left"
+            >
+              <span className="flex items-center gap-2 text-sm font-semibold text-stone-700">
+                <BadgeCheck className="h-4 w-4 text-teal-700" />
+                Wishlist comparison
+              </span>
+              <ChevronRight
+                className={cx(
+                  "h-4 w-4 shrink-0 text-stone-400 transition-transform duration-200",
+                  matrixOpen && "rotate-90"
+                )}
+              />
+            </button>
+            {matrixOpen && (
+              <div className="border-t border-stone-100">
+                <div className="grid grid-cols-[1.1fr_1.4fr_auto] gap-3 border-b border-stone-100 bg-stone-50/70 px-5 py-3 text-[11px] font-semibold uppercase tracking-wide text-stone-400">
+                  <span>Who &amp; what they wanted</span>
+                  <span>What {scenario.city} offers</span>
+                  <span className="text-right">Match</span>
+                </div>
+                <ul className="divide-y divide-stone-100">
+                  {scenario.alignment.map((a, i) => {
+                    const person = scenario.participants.find((p) => p.name === a.person);
+                    return (
+                      <li
+                        key={i}
+                        className="grid grid-cols-[1.1fr_1.4fr_auto] items-center gap-3 px-5 py-3.5 animate-fade-up"
+                        style={{ animationDelay: `${i * 50}ms` }}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          {person && <Avatar person={person} size={30} />}
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-stone-700">{a.person}</p>
+                            <p className="truncate text-xs text-stone-500">{a.want}</p>
+                          </div>
+                        </div>
+                        <p className="text-xs leading-relaxed text-stone-600">{a.offer}</p>
+                        <div className="flex justify-end">
+                          <VerdictBadge verdict={a.verdict} />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <ResultsSkeleton />
@@ -1567,11 +1393,12 @@ function ResearchStage({ scenario, markdown, onBack, onContinue }) {
 
       <StageNav
         onBack={onBack}
-        backLabel="Back to transcript"
+        backLabel="Back to upload"
         onContinue={onContinue}
-        continueLabel="Compare with wishlist"
-        continueIcon={BadgeCheck}
+        continueLabel="Build the itinerary"
+        continueIcon={CalendarDays}
         disabled={phase !== "done"}
+        loading={building}
       />
     </div>
   );
@@ -1619,95 +1446,6 @@ function ResultsSkeleton() {
           <div key={i} className="h-28 rounded-2xl bg-white shadow-sm shimmer ring-1 ring-stone-200" />
         ))}
       </div>
-    </div>
-  );
-}
-
-/* --------------------------------------------------------------------------
-   STAGE 4 — Comparison / alignment matrix
--------------------------------------------------------------------------- */
-
-function ComparisonStage({ scenario, onBack, onContinue, building }) {
-  const counts = useMemo(() => {
-    const c = { great: 0, good: 0, partial: 0 };
-    scenario.alignment.forEach((a) => (c[a.verdict] += 1));
-    return c;
-  }, [scenario]);
-
-  return (
-    <div className="animate-fade-up">
-      <SectionHeading
-        icon={BadgeCheck}
-        eyebrow="Step 4 · Compare"
-        title="Does the destination match what everyone wanted?"
-        subtitle="Every wish from the chat, lined up against what the destination actually offers — so nobody feels railroaded."
-      />
-
-      <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
-        {/* Matrix */}
-        <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm">
-          <div className="grid grid-cols-[1.1fr_1.4fr_auto] gap-3 border-b border-stone-100 bg-stone-50/70 px-5 py-3 text-[11px] font-semibold uppercase tracking-wide text-stone-400">
-            <span>Who &amp; what they wanted</span>
-            <span>What {scenario.city} offers</span>
-            <span className="text-right">Match</span>
-          </div>
-          <ul className="divide-y divide-stone-100">
-            {scenario.alignment.map((a, i) => {
-              const person = scenario.participants.find((p) => p.name === a.person);
-              return (
-                <li
-                  key={i}
-                  className="grid grid-cols-[1.1fr_1.4fr_auto] items-center gap-3 px-5 py-3.5 animate-fade-up"
-                  style={{ animationDelay: `${i * 50}ms` }}
-                >
-                  <div className="flex items-center gap-2.5">
-                    {person && <Avatar person={person} size={30} />}
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-stone-700">{a.person}</p>
-                      <p className="truncate text-xs text-stone-500">{a.want}</p>
-                    </div>
-                  </div>
-                  <p className="text-xs leading-relaxed text-stone-600">{a.offer}</p>
-                  <div className="flex justify-end">
-                    <VerdictBadge verdict={a.verdict} />
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-
-        {/* Score panel */}
-        <div className="space-y-4">
-          <ScoreGauge score={scenario.alignmentScore} />
-
-          <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
-            <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-stone-400">
-              Match breakdown
-            </p>
-            <div className="space-y-3">
-              <BreakdownRow verdict="great" count={counts.great} total={scenario.alignment.length} />
-              <BreakdownRow verdict="good" count={counts.good} total={scenario.alignment.length} />
-              <BreakdownRow verdict="partial" count={counts.partial} total={scenario.alignment.length} />
-            </div>
-            <div className="mt-4 flex items-start gap-2 rounded-xl bg-teal-50 p-3 text-xs leading-relaxed text-teal-800 ring-1 ring-teal-600/15">
-              <Heart className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>
-                Strong consensus. The few partial matches have easy workarounds baked into the itinerary.
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <StageNav
-        onBack={onBack}
-        backLabel="Back to research"
-        onContinue={onContinue}
-        continueLabel="Build the itinerary"
-        continueIcon={CalendarDays}
-        loading={building}
-      />
     </div>
   );
 }
@@ -1763,33 +1501,8 @@ function ScoreGauge({ score }) {
   );
 }
 
-function BreakdownRow({ verdict, count, total }) {
-  const v = VERDICTS[verdict];
-  const Icon = v.icon;
-  const pct = total ? Math.round((count / total) * 100) : 0;
-  return (
-    <div>
-      <div className="mb-1 flex items-center justify-between text-xs">
-        <span className={cx("inline-flex items-center gap-1.5 font-semibold", v.text)}>
-          <Icon className="h-3.5 w-3.5" />
-          {v.label}
-        </span>
-        <span className="font-semibold text-stone-500">
-          {count}/{total}
-        </span>
-      </div>
-      <div className="h-2 overflow-hidden rounded-full bg-stone-100">
-        <div
-          className="h-full rounded-full transition-all duration-700"
-          style={{ width: `${pct}%`, backgroundColor: v.bar }}
-        />
-      </div>
-    </div>
-  );
-}
-
 /* --------------------------------------------------------------------------
-   STAGE 5 — Final itinerary
+   STAGE 3 — Final itinerary
 -------------------------------------------------------------------------- */
 
 function ItineraryStage({ scenario, onBack, onRestart }) {
@@ -1825,12 +1538,12 @@ function ItineraryStage({ scenario, onBack, onRestart }) {
     }
   };
 
-  const download = () => {
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+  const download = async () => {
+    const blob = await buildItineraryDocx(scenario);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `Ramblin-${scenario.city.replace(/\s+/g, "-").toLowerCase()}-itinerary.md`;
+    a.download = `Ramblin-${scenario.city.replace(/\s+/g, "-").toLowerCase()}-itinerary.docx`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1882,7 +1595,7 @@ function ItineraryStage({ scenario, onBack, onRestart }) {
               onClick={download}
               className="inline-flex items-center gap-2 rounded-xl bg-white/15 px-4 py-2.5 text-sm font-semibold text-white ring-1 ring-white/30 backdrop-blur transition hover:bg-white/25 active:scale-[0.98]"
             >
-              <Download className="h-4 w-4" /> Download Markdown
+              <Download className="h-4 w-4" /> Download Word doc
             </button>
           </div>
         </div>
@@ -2032,17 +1745,13 @@ export default function Ramblin() {
   const [stage, setStage] = useState("upload");
   const [scenario, setScenario] = useState(null);
   const [markdown, setMarkdown] = useState("");
-  const [files, setFiles] = useState([]);
-  const [sourceLabel, setSourceLabel] = useState("");
   const [building, setBuilding] = useState(false);
 
-  const handleIngest = useCallback(({ mode, files: incoming, seed, sourceLabel: label }) => {
+  const handleIngest = useCallback(({ mode, seed, sourceLabel: label }) => {
     const chosen = pickScenario(mode === "sample" ? "" : seed);
     setScenario(chosen);
-    setFiles(incoming || []);
-    setSourceLabel(label);
     setMarkdown(buildTranscriptMarkdown(chosen, label));
-    setStage("parsing");
+    setStage("research");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
 
@@ -2061,9 +1770,7 @@ export default function Ramblin() {
 
   const restart = useCallback(() => {
     setScenario(null);
-    setFiles([]);
     setMarkdown("");
-    setSourceLabel("");
     setStage("upload");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
@@ -2100,38 +1807,18 @@ export default function Ramblin() {
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
         {stage === "upload" && <UploadStage onIngest={handleIngest} />}
 
-        {stage === "parsing" && scenario && (
-          <ParsingStage
-            scenario={scenario}
-            markdown={markdown}
-            setMarkdown={setMarkdown}
-            files={files}
-            sourceLabel={sourceLabel}
-            onBack={restart}
-            onContinue={() => goto("research")}
-          />
-        )}
-
         {stage === "research" && scenario && (
           <ResearchStage
             scenario={scenario}
             markdown={markdown}
-            onBack={() => goto("parsing")}
-            onContinue={() => goto("comparison")}
-          />
-        )}
-
-        {stage === "comparison" && scenario && (
-          <ComparisonStage
-            scenario={scenario}
-            onBack={() => goto("research")}
+            onBack={restart}
             onContinue={buildItinerary}
             building={building}
           />
         )}
 
         {stage === "itinerary" && scenario && (
-          <ItineraryStage scenario={scenario} onBack={() => goto("comparison")} onRestart={restart} />
+          <ItineraryStage scenario={scenario} onBack={() => goto("research")} onRestart={restart} />
         )}
       </main>
 
